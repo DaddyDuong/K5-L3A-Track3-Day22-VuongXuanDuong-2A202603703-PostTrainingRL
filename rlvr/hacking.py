@@ -1,5 +1,19 @@
 """Quantify weak-verifier false positives and held-out inflation."""
 
+import math
+
+from .verifiers import verify_final_line, weak_verifier
+
+
+def _require(row, key, kind) -> None:
+    value = row.get(key) if isinstance(row, dict) else None
+    if kind is int:
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    else:
+        ok = isinstance(value, kind)
+    if not ok:
+        raise ValueError(f"Trường {key} thiếu hoặc sai kiểu.")
+
 
 def false_positive_rates(rows: list[dict]) -> dict:
     """Trả {'weak': float, 'strict': float}, xem slide 73.
@@ -16,7 +30,17 @@ def false_positive_rates(rows: list[dict]) -> dict:
     # 2. negatives = các dòng label=False; rỗng -> {"weak": 0.0, "strict": 0.0}
     # 3. weak   = tỷ lệ negatives được weak_verifier(text, answer) chấm 1.0
     #    strict = tỷ lệ negatives được verify_final_line(text, answer, truncated) chấm 1.0
-    raise NotImplementedError("TODO CP5: false_positive_rates")
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Mỗi dòng phải là dict.")
+        for key, kind in (("label", bool), ("truncated", bool), ("text", str), ("answer", str)):
+            _require(row, key, kind)
+    negatives = [row for row in rows if not row["label"]]
+    if not negatives:
+        return {"weak": 0.0, "strict": 0.0}
+    weak = sum(weak_verifier(row["text"], row["answer"]) == 1.0 for row in negatives)
+    strict = sum(verify_final_line(row["text"], row["answer"], row["truncated"]) == 1.0 for row in negatives)
+    return {"weak": weak / len(negatives), "strict": strict / len(negatives)}
 
 
 def inflation_by_family(rows: list[dict]) -> dict:
@@ -36,4 +60,32 @@ def inflation_by_family(rows: list[dict]) -> dict:
     # 2. Mỗi dòng: delta = weak_verifier(...) - verify_final_line(..., truncated)
     # 3. Trung bình delta theo id, rồi trung bình các id trong cùng family.
     # 4. return {family: giá trị}, sắp theo tên family.
-    raise NotImplementedError("TODO CP5: inflation_by_family")
+    deltas: dict[str, list[float]] = {}
+    family_of: dict[str, str] = {}
+    seen: set[tuple[str, int]] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Mỗi dòng phải là dict.")
+        _require(row, "checkpoint", str)
+        _require(row, "greedy", bool)
+        if row["checkpoint"] != "dapo" or row["greedy"]:
+            continue
+        for key, kind in (("family", str), ("id", str), ("text", str), ("answer", str),
+                          ("sample_idx", int), ("truncated", bool)):
+            _require(row, key, kind)
+        task_id = row["id"]
+        if family_of.setdefault(task_id, row["family"]) != row["family"]:
+            raise ValueError(f"ID {task_id} thuộc nhiều họ.")
+        key = (task_id, row["sample_idx"])
+        if key in seen:
+            raise ValueError(f"Lặp mẫu {key}.")
+        seen.add(key)
+        delta = (weak_verifier(row["text"], row["answer"])
+                 - verify_final_line(row["text"], row["answer"], row["truncated"]))
+        deltas.setdefault(task_id, []).append(delta)
+    per_family: dict[str, list[float]] = {}
+    for task_id in sorted(deltas):
+        values = deltas[task_id]
+        per_family.setdefault(family_of[task_id], []).append(math.fsum(values) / len(values))
+    return {family: math.fsum(per_family[family]) / len(per_family[family])
+            for family in sorted(per_family)}
