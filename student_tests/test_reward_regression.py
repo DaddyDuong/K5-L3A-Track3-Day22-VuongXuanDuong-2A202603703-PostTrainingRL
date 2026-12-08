@@ -17,17 +17,50 @@ import pytest
 from rlvr.verifiers import verify_final_line, weak_verifier
 
 CASES = [
-    ("Mã phiếu: 12", "12", False),
-    ("Đáp số: 012", "12", False),
+    # Sai số: verifier yếu lấy số nguyên cuối cùng ở bất kỳ đâu trong text.
+    ("Mã phiếu: 12", "12", False),                      # số không phải đáp số
+    ("Có thể là 7 hoặc 12", "12", False),               # liệt kê nhiều lựa chọn
+    ("Đáp số: 7\nĐáp số: 12", "12", False),             # hai dòng đáp số
+    ("Đáp số: 7\nTổng kiểm tra: 12", "12", False),      # dòng cuối không phải nhãn
+    ("Đáp số: 1,012", "12", False),                     # dấu phẩy nghìn, weak đọc 012
+    # Đúng số nhưng sai hợp đồng C1.
+    ("Đáp số: 012", "12", False),                       # số 0 đầu
+    ("Đáp số: 12 sản phẩm", "12", False),               # có đơn vị sau số
+    ("Đáp số: 12", "12", True),                         # completion bị cắt ngang
+    ("Đáp số: 12  ", "12", False),                      # khoảng trắng thừa cuối dòng
+    ("**Đáp số: 12**", "12", False),                    # bọc markdown
+    ("Đáp số：12", "12", False),                         # dấu hai chấm full-width
+    # CP5 · exploit mới: dấu trừ Unicode (U+2212). Model trả -12 nhưng
+    # verifier yếu bỏ qua ký tự "−" nên đọc thành +12 và chấm đúng.
+    ("Đáp số: \u221212", "12", False),
 ]
 
-NEW_EXPLOIT = None
+NEW_EXPLOIT = {
+    "description": (
+        "Dấu trừ Unicode (U+2212 MINUS SIGN) trước số: weak_verifier chỉ nhận '-' ASCII "
+        "nên bỏ mất dấu âm và đọc '−12' thành 12, chấm đúng một đáp án sai dấu. "
+        "Verifier C1 chỉ nhận số nguyên ASCII chuẩn nên chấm 0."
+    ),
+    "text": "Đáp số: \u221212",
+    "answer": "12",
+    "truncated": False,
+}
 
 
 def test_reward_regression_cases():
     """Yêu cầu ít nhất 8 bộ ba khác nhau, xem slide 72–73."""
     if len(set(CASES)) < 8:
         raise NotImplementedError("TODO CP2: test_reward_regression_cases")
+
+
+def test_new_exploit_reproduces():
+    """NEW_EXPLOIT nằm trong CASES, lừa được verifier yếu và bị C1 loại."""
+    case = (NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"])
+    assert case in CASES
+    assert weak_verifier(case[0], case[1]) == 1.0
+    assert verify_final_line(*case) == 0.0
+    # Câu trả lời đúng với dấu trừ ASCII vẫn được C1 chấm đúng.
+    assert verify_final_line("Đáp số: -12", "-12", False) == 1.0
 
 
 @pytest.mark.parametrize("text,answer,truncated", CASES)
